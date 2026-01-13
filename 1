@@ -1,0 +1,161 @@
+name: Hourly Maritime Update
+on:
+  schedule:
+    - cron: '0 * * * *' # 每小时执行一次
+  workflow_dispatch:      # 允许手动触发
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.9'
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run Scraper and Send Mail
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          MY_EMAIL: ${{ secrets.MY_EMAIL }}
+        run: python scraper.py
+import os
+import requests
+from bs4 import BeautifulSoup
+from openai import OpenAI
+
+# 初始化 AI 客户端
+client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+
+def fetch_data():
+    articles = []
+    # 1. 抓取国外源 (The Maritime Executive)
+    try:
+        r = requests.get("https://www.maritime-executive.com/", timeout=10)
+        soup = BeautifulSoup(r.text, 'html.parser')
+        # 简单提取前3条标题
+        titles = soup.select(".news-story h2")[:3]
+        for t in titles:
+            articles.append(f"[Global] {t.get_text(strip=True)}")
+    except: pass
+
+    # 2. 抓取国内源 (CNSS)
+    try:
+        r = requests.get("http://www.cnss.com.cn/", timeout=10)
+        r.encoding = 'utf-8'
+        soup = BeautifulSoup(r.text, 'html.parser')
+        # 简单提取前3条标题
+        titles = soup.select(".news_title")[:3]
+        for t in titles:
+            articles.append(f"[China] {t.get_text(strip=True)}")
+    except: pass
+    
+    return articles
+
+def daily_summary(articles):
+    # 调用 AI 进行总结
+    prompt = f"你是海事专家，请将以下新闻总结为3句核心要闻：\n\n" + "\n".join(articles)
+    completion = client.chat.completions.create(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": prompt}]
+    )
+    return completion.choices[0].message.content
+
+# 发送邮件逻辑 (通过 Resend)
+def send_mail(content):
+    res = requests.post(
+        "https://api.resend.com/emails",
+        headers={"Authorization": f"Bearer {os.getenv('RESEND_API_KEY')}"},
+        json={
+            "from": "MaritimeNews <onboarding@resend.dev>",
+            "to": [os.getenv("MY_EMAIL")],
+            "subject": "🚢 今日海事要闻自动汇总",
+            "html": f"<div style='font-family:sans-serif;'><h2>海事早报</h2><p>{content}</p></div>"
+        }
+    )
+
+if __name__ == "__main__":
+    news = fetch_data()
+    if news:
+        summary = daily_summary(news)
+        send_mail(summary)
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Global Maritime Daily | 全球海事简报</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&family=Inter:wght@400;600&display=swap');
+        body { font-family: 'Inter', sans-serif; }
+        .serif { font-family: 'Playfair Display', serif; }
+        .maritime-blue { background-color: #002349; }
+        .accent-gold { color: #C5A059; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+    <nav class="maritime-blue text-white p-6 shadow-xl">
+        <div class="max-w-6xl mx-auto flex justify-between items-center">
+            <h1 class="serif text-3xl tracking-tighter">GLOBAL MARITIME <span class="accent-gold underline">DAILY</span></h1>
+            <div class="hidden md:flex space-x-8 text-sm uppercase tracking-widest font-semibold">
+                <a href="#" class="hover:text-yellow-500 transition">实时新闻</a>
+                <a href="#" class="hover:text-yellow-500 transition">海事分析</a>
+                <a href="#" class="hover:text-yellow-500 transition">订阅简报</a>
+            </div>
+        </div>
+    </nav>
+
+    <main class="max-w-6xl mx-auto py-12 px-6">
+        <div class="flex justify-between items-end border-b-2 border-slate-200 pb-4 mb-10">
+            <div>
+                <h2 class="text-xs font-bold uppercase tracking-widest text-slate-400">Update Every Hour</h2>
+                <p class="serif text-4xl mt-1">今日头条</p>
+            </div>
+            <p class="text-sm text-slate-500">2026年1月13日 · 自动更新中</p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-10">
+            <div class="md:col-span-2 group cursor-pointer">
+                <div class="overflow-hidden bg-slate-200 aspect-video mb-4 rounded-lg">
+                    <img src="https://images.unsplash.com/photo-1520437358207-323b43b50729?auto=format&fit=crop&q=80&w=1000" class="object-cover w-full h-full group-hover:scale-105 transition duration-500">
+                </div>
+                <span class="text-blue-700 font-bold text-xs uppercase">Maritime Executive</span>
+                <h3 class="serif text-3xl mt-2 group-hover:underline">全球最大液化天然气运输船在上海交付</h3>
+                <p class="mt-4 text-slate-600 leading-relaxed">AI 总结：该型船舶代表了当前世界造船业的最高技术水准，进一步巩固了中国在高端特种船舶市场的地位...</p>
+            </div>
+
+            <div class="space-y-8">
+                <div class="border-l-4 border-yellow-500 pl-4">
+                    <span class="text-xs text-slate-400">海事服务网 CNSS</span>
+                    <h4 class="font-bold mt-1">波罗的海干散货运价指数触及六个月低点</h4>
+                </div>
+                <div class="border-l-4 border-slate-300 pl-4">
+                    <span class="text-xs text-slate-400">Maritime Executive</span>
+                    <h4 class="font-bold mt-1">苏伊士运河通行费新政策将于下月生效</h4>
+                </div>
+            </div>
+        </div>
+
+        <section class="mt-24 maritime-blue rounded-3xl p-12 text-center text-white relative overflow-hidden">
+            <div class="relative z-10 max-w-xl mx-auto">
+                <h3 class="serif text-4xl mb-4">开启您的每日航运洞察</h3>
+                <p class="text-blue-100 mb-8">每天早上 8:00，我们将前一天的海事要闻通过 AI 深度总结，直接发送至您的收件箱。</p>
+                <div class="flex flex-col md:flex-row gap-4">
+                    <input type="email" placeholder="输入您的常用邮箱" class="flex-1 px-6 py-4 rounded-full text-slate-900 focus:outline-none focus:ring-4 focus:ring-yellow-500/50">
+                    <button class="bg-yellow-500 hover:bg-yellow-400 text-blue-900 font-bold px-8 py-4 rounded-full transition-all transform hover:scale-105">
+                        免费订阅
+                    </button>
+                </div>
+            </div>
+            <div class="absolute top-0 right-0 w-64 h-64 bg-white/5 rounded-full -mr-32 -mt-32"></div>
+        </section>
+    </main>
+
+    <footer class="bg-white border-t py-12 text-center text-slate-400 text-sm">
+        &copy; 2026 Global Maritime Daily. 自动化爬虫技术驱动。
+    </footer>
+</body>
+</html>
